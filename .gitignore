@@ -71,7 +71,9 @@ Thumbs.db
 *.swo
 *~
 
-# Docker
-.dockerignore
+# Local music library default mount (keep only the placeholder)
+/music/*
+!/music/.gitkeep
+
 # Python bytecode (yt-dlp plugins)
 __pycache__/

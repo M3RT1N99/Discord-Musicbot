@@ -27,8 +27,15 @@ services:
       # Downloads directory - bind mount to host path from .env
       - ${DOWNLOAD_HOST_PATH:-./downloads}:/app/downloads
 
-      # Local music library for /playlocalmusic (read-only; every subfolder is selectable)
-      - ${LOCAL_MUSIC_HOST_PATH:-./music}:/music:ro
+      # Local music library for /playlocalmusic (read-only; every subfolder is selectable).
+      # Required — fails loudly instead of silently mounting an empty folder, and
+      # never creates a mistyped host path (on Unraid that would become a new share).
+      - type: bind
+        source: ${LOCAL_MUSIC_HOST_PATH:?LOCAL_MUSIC_HOST_PATH fehlt (früher MAPPING_HOST_PATH), z.B. /mnt/user/Music}
+        target: /music
+        read_only: true
+        bind:
+          create_host_path: false
 
       # Logs directory (optional: can also be bind mount)
       - ${LOGS_HOST_PATH:-./logs}:/app/logs

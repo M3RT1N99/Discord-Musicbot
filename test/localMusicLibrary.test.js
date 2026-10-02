@@ -99,10 +99,12 @@ test('choice names and values respect the 100-character limit without splitting 
     const [choice] = choices;
     assert.ok(choice.name.length <= 100, `name ${choice.name.length}`);
     assert.ok(choice.value.length <= 100, `value ${choice.value.length}`);
-    assert.ok(choice.name.startsWith('…') && choice.name.endsWith(' (1)'));
+    assert.ok(choice.name.startsWith('…'));
+    assert.ok(longRel.endsWith(choice.name.slice(1)), 'shows the end of the path');
     assert.equal(choice.name.isWellFormed(), true, 'no lone surrogates');
     assert.match(choice.value, /^#[0-9a-f]{16}$/);
     assert.equal((await lib.resolve(choice.value)).relPath, longRel);
+    assert.equal((await lib.resolve(choice.name)).relPath, longRel, 'the displayed name resolves too');
 
     // The emoji folder itself (61 UTF-16 units) still fits and keeps its path as value
     const top = (await lib.autocomplete('🎵'))[0];
@@ -124,13 +126,91 @@ test('resolve: by value, by path, by folder name (shallowest), never outside the
     }
 });
 
-test('a miss rescans once, so folders added after the last scan are found', async () => {
+test('a miss rescans (at most every 30 s), so folders added after the last scan are found', async () => {
     const root = makeLibrary(['Alt/a.mp3']);
     const lib = new LocalMusicLibrary(root);
     await lib.getFolders();
     fs.mkdirSync(path.join(root, 'Neu'));
     fs.writeFileSync(path.join(root, 'Neu', 'b.mp3'), 'x');
+
+    assert.equal(await lib.resolve('Neu'), null, 'index younger than 30 s: no rescan for a miss');
+    assert.equal(lib.scanning, null);
+
+    lib.indexedAt -= 30001;
     assert.equal((await lib.resolve('Neu')).relPath, 'Neu');
+});
+
+test('choices are round-trip safe: names are paths, "/" drills down, re-sent values rank first', async () => {
+    const longRel = 'Lang/' + 'x'.repeat(60) + '/' + 'y'.repeat(50);
+    const root = makeLibrary(['Konferenz (2019)/a.mp3', 'Archiv/Mix/b.mp3', 'Archiv/Live/c.mp3', longRel + '/d.mp3', 'Rock/e.mp3']);
+    const lib = new LocalMusicLibrary(root);
+
+    const all = await lib.autocomplete('');
+    assert.ok(all.length >= 6);
+    for (const choice of all) {
+        const byName = await lib.resolve(choice.name);
+        const byValue = await lib.resolve(choice.value);
+        assert.ok(byValue, choice.value);
+        assert.equal(byName, byValue, `name "${choice.name}" resolves like its value`);
+        if (!choice.value.startsWith('#')) assert.equal(choice.name, choice.value, 'short paths: name === value');
+    }
+
+    assert.deepEqual((await lib.autocomplete('Archiv/')).map(c => c.value), ['Archiv/Live', 'Archiv/Mix']);
+    assert.equal((await lib.autocomplete('Konferenz (2019)'))[0].value, 'Konferenz (2019)');
+
+    const [long] = await lib.autocomplete('yyy');
+    assert.match(long.value, /^#/);
+    assert.equal((await lib.autocomplete(long.value))[0].value, long.value, 're-sent hashed value');
+    assert.equal((await lib.autocomplete(long.name))[0].value, long.value, 're-sent shortened name');
+    assert.deepEqual(await lib.autocomplete('…'), await lib.autocomplete('…'), 'a bare ellipsis is harmless');
+    assert.equal(await lib.resolve('…'), null);
+});
+
+test('scan problems are logged once per change: empty library, unreadable folders', async (t) => {
+    const logger = require('../src/utils/logger');
+    const warned = t.mock.method(logger, 'warn', () => { });
+
+    const empty = new LocalMusicLibrary(makeLibrary(['nur-text.txt']));
+    await empty.refresh();
+    await empty.refresh();
+    assert.equal(warned.mock.calls.filter(c => c.arguments[0].includes('No folders with audio files')).length, 1);
+
+    const root = makeLibrary(['Ok/a.mp3', 'Gesperrt/b.mp3']);
+    const realReaddir = fs.promises.readdir;
+    let locked = true;
+    t.mock.method(fs.promises, 'readdir', async (dir, opts) => {
+        if (locked && dir === path.join(root, 'Gesperrt')) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+        return realReaddir.call(fs.promises, dir, opts);
+    });
+    const lib = new LocalMusicLibrary(root);
+    warned.mock.resetCalls();
+    await lib.refresh();
+    await lib.refresh();
+    const skippedWarnings = () => warned.mock.calls.map(c => c.arguments[0]).filter(m => m.includes('unreadable folder'));
+    assert.equal(skippedWarnings().length, 1, 'same problem on the next rescan: no new warning');
+    assert.match(skippedWarnings()[0], /Skipped 1 unreadable folder\(s\).*Gesperrt \(EACCES\)/);
+
+    locked = false;
+    await lib.refresh();
+    assert.deepEqual((await lib.getFolders()).map(f => f.relPath), ['Gesperrt', 'Ok']);
+    locked = true;
+    await lib.refresh();
+    assert.equal(skippedWarnings().length, 2, 'the problem came back: warn again');
+});
+
+test('collectLocalAudioFiles skips an unreadable subfolder with a warning, but rejects an unreadable base', async (t) => {
+    const logger = require('../src/utils/logger');
+    const warned = t.mock.method(logger, 'warn', () => { });
+    const root = makeLibrary(['a.mp3', 'Gesperrt/b.mp3', 'Ok/c.mp3']);
+    const realReaddir = fs.promises.readdir;
+    t.mock.method(fs.promises, 'readdir', async (dir, opts) => {
+        if (dir === path.join(root, 'Gesperrt')) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+        return realReaddir.call(fs.promises, dir, opts);
+    });
+    assert.deepEqual(await collectLocalAudioFiles(root), [path.join(root, 'a.mp3'), path.join(root, 'Ok', 'c.mp3')]);
+    assert.equal(warned.mock.calls.length, 1);
+    assert.match(warned.mock.calls[0].arguments[0], /^\[LOCAL MUSIC\] Skipping unreadable folder Gesperrt: EACCES/);
+    await assert.rejects(collectLocalAudioFiles(path.join(root, 'Gesperrt')), { code: 'EACCES' });
 });
 
 test('refresh is single-flight; a stale index is served while it rescans', async () => {

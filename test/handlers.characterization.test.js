@@ -516,16 +516,25 @@ test('/playlocalmusic resolves nested folders, typed names and hashed long paths
     r = await run(choice.value);
     assert.equal(r.queue.songs.length, 1);
     assert.equal(r.queue.songs[0].playlistTitle, LONG_REL);
+
+    // Discord may send the displayed name instead of the value (edited pick, some clients)
+    assert.ok(choice.name.startsWith('…'));
+    r = await run(choice.name);
+    assert.equal(r.queue.songs[0].playlistTitle, LONG_REL);
 });
 
 test('/playlocalmusic rejects unknown folders, folders without audio and path tricks', async () => {
-    const tricks = ['Gibts nicht', 'Leer', '..', '../downloads', 'Gemeinde Gottes/../../downloads', DOWNLOADS, '/'];
+    const emojiAtCut = 'a'.repeat(99) + '🎵' + 'b'.repeat(10);
+    const tricks = ['Gibts nicht', 'Leer', '..', '../downloads', 'Gemeinde Gottes/../../downloads', DOWNLOADS, '/', emojiAtCut];
     for (const ordner of tricks) {
         const i = fakeInteraction({ guildId: 'g-local-none', options: { ordner } });
         await CH.handlePlayLocalMusicCommand(ctx(i));
-        assert.deepEqual(i.log, [['deferReply'], ['editReply', `❌ Ordner nicht gefunden: \`${sanitizeString(ordner)}\` — wähle einen Ordner aus der Liste.`]], ordner);
+        const shown = Array.from(sanitizeString(ordner)).slice(0, 100).join('');
+        assert.deepEqual(i.log, [['deferReply'], ['editReply', `❌ Ordner nicht gefunden: \`${shown}\` — wähle einen Ordner aus der Liste.`]], ordner);
+        assert.equal(i.log[1][1].isWellFormed(), true, 'no lone surrogate in the reply');
         assert.equal(QM.guildQueues.has('g-local-none'), false, ordner);
     }
+    assert.ok(Array.from(sanitizeString(emojiAtCut)).slice(0, 100).join('').endsWith('🎵'));
 });
 
 test('/playlocalmusic edge cases: no voice, missing library, vanished or emptied folder, join failure', async (t) => {
@@ -579,11 +588,12 @@ test('/playlocalmusic autocomplete answers once with matching folders and file c
         return responses[0];
     };
 
-    assert.deepEqual(await answer('bän'), [{ name: 'Spotify/Bänger (1)', value: 'Spotify/Bänger' }]);
+    assert.deepEqual(await answer('bän'), [{ name: 'Spotify/Bänger', value: 'Spotify/Bänger' }]);
     assert.deepEqual((await answer('')).map(c => c.name), [
-        'Gemeinde Gottes (3)', 'Spotify (1)', 'Tief (1)',
-        'Gemeinde Gottes/sub (1)', 'Spotify/Bänger (1)', `Tief/${'x'.repeat(60)} (1)`, `…${LONG_REL.slice(-(100 - ' (1)'.length - 1))} (1)`
+        'Gemeinde Gottes', 'Spotify', 'Tief',
+        'Gemeinde Gottes/sub', 'Spotify/Bänger', `Tief/${'x'.repeat(60)}`, `…${LONG_REL.slice(-99)}`
     ], 'top-level folders first, long paths cut at the front');
+    assert.deepEqual((await answer('Gemeinde Gottes/')).map(c => c.value), ['Gemeinde Gottes/sub'], 'typing "/" after a pick drills down');
 
     const warned = t.mock.method(logger, 'warn', () => { });
     assert.deepEqual(await answer('x', new LocalMusicLibrary(path.join(TMP, 'no-music'))), []);

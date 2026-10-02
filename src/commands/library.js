@@ -90,7 +90,9 @@ async function handlePlayLocalMusicCommand(context) {
     }
 
     if (!folder) {
-        return interaction.editReply(`❌ Ordner nicht gefunden: ${codeSpan(sanitizeString(requested).slice(0, 100))} — wähle einen Ordner aus der Liste.`);
+        // Cut by code point, never through an emoji (a lone surrogate could make Discord reject the reply)
+        const shown = Array.from(sanitizeString(requested)).slice(0, 100).join('');
+        return interaction.editReply(`❌ Ordner nicht gefunden: ${codeSpan(shown)} — wähle einen Ordner aus der Liste.`);
     }
 
     let audioFiles;

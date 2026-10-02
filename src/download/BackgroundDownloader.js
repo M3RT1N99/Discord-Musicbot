@@ -139,8 +139,10 @@ class BackgroundDownloader {
         if (percent < 100 && now - (guildQueue.lastProgressUpdate || 0) < 3000) return;
         guildQueue.lastProgressUpdate = now;
 
-        const total = guildQueue.songs.filter(s => s.playlistTitle === track.playlistTitle).length;
-        const downloaded = guildQueue.songs.filter(s => s.playlistTitle === track.playlistTitle && s.filepath).length;
+        // Local library tracks carry their folder as playlistTitle — never count them as playlist downloads
+        const sameList = guildQueue.songs.filter(s => !s.isLocalFile && s.playlistTitle === track.playlistTitle);
+        const total = sameList.length;
+        const downloaded = sameList.filter(s => s.filepath).length;
 
         const embed = playlistProgressEmbed({
             playlistTitle: track.playlistTitle,

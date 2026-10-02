@@ -1,0 +1,19 @@
+# Keep secrets, local data and dev-only files out of the build context and image.
+# Without this, `COPY . .` would bake the .env (bot TOKEN) into the image.
+.env
+.env.*
+!.env.example
+.git
+.github
+node_modules/
+downloads/
+logs/
+music/
+mapping/
+docs/
+test/
+**/__pycache__/
+*.log
+.DS_Store
+.vscode/
+.idea/

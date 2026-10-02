@@ -12,7 +12,12 @@ const logger = require('../utils/logger');
 const MAX_CHOICES = 25;
 const MAX_CHOICE_LENGTH = 100;
 
-const naturalCompare = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+// A miss in resolve() rescans the library, but not more often than this
+const MISS_RESCAN_MIN_AGE_MS = 30 * 1000;
+
+// One shared collator: localeCompare() with options builds a new ICU collator
+// on every call, which made sorting large folders block the event loop
+const naturalCompare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
 
 /**
  * Case-, accent- and Unicode-normalization-insensitive form used for matching,
@@ -36,6 +41,8 @@ function isHiddenName(name) {
 /**
  * Recursively collects all audio files below baseDir (symlinks and hidden
  * folders are skipped), sorted naturally by their path relative to baseDir.
+ * Like the index scan, an unreadable subfolder is skipped (with a warning);
+ * only an unreadable baseDir rejects.
  * @param {string} baseDir - Folder to collect from
  * @returns {Promise<Array<string>>} Absolute file paths
  */
@@ -43,7 +50,14 @@ async function collectLocalAudioFiles(baseDir) {
     const files = [];
 
     async function walk(dir) {
-        const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+        let entries;
+        try {
+            entries = await fs.promises.readdir(dir, { withFileTypes: true });
+        } catch (err) {
+            if (dir === baseDir) throw err;
+            logger.warn(`[LOCAL MUSIC] Skipping unreadable folder ${path.relative(baseDir, dir)}: ${err.message}`);
+            return;
+        }
 
         for (const entry of entries) {
             const fullPath = path.join(dir, entry.name);
@@ -59,7 +73,10 @@ async function collectLocalAudioFiles(baseDir) {
     }
 
     await walk(baseDir);
-    return files.sort((a, b) => naturalCompare(path.relative(baseDir, a), path.relative(baseDir, b)));
+    return files
+        .map(file => ({ file, key: path.relative(baseDir, file) }))
+        .sort((a, b) => naturalCompare(a.key, b.key))
+        .map(entry => entry.file);
 }
 
 /**
@@ -72,14 +89,15 @@ function folderKey(relPath) {
 }
 
 /**
- * Walks the library and returns every non-hidden subfolder that contains
+ * Walks the library and collects every non-hidden subfolder that contains
  * audio files (directly or below), sorted naturally by relative path.
- * Unreadable subfolders are skipped; an unreadable root throws.
+ * Unreadable subfolders are skipped and reported; an unreadable root throws.
  * @param {string} rootDir - Library root
- * @returns {Promise<Array<object>>} Folder entries
+ * @returns {Promise<{folders: Array<object>, skipped: Array<string>}>} Index and skipped folders
  */
 async function scanFolders(rootDir) {
     const folders = [];
+    const skipped = [];
 
     // Returns the number of audio files in dir and below
     async function walk(dir, segments) {
@@ -88,7 +106,7 @@ async function scanFolders(rootDir) {
             entries = await fs.promises.readdir(dir, { withFileTypes: true });
         } catch (err) {
             if (segments.length === 0) throw err;
-            logger.debug(`[LOCAL MUSIC] Skipping unreadable folder ${segments.join('/')}: ${err.message}`);
+            skipped.push(`${segments.join('/')} (${err.code || err.message})`);
             return 0;
         }
 
@@ -119,27 +137,32 @@ async function scanFolders(rootDir) {
     }
 
     await walk(rootDir, []);
-    return folders.sort((a, b) => naturalCompare(a.relPath, b.relPath));
+    return { folders: folders.sort((a, b) => naturalCompare(a.relPath, b.relPath)), skipped };
 }
 
 /**
- * Folders matching a query, best first: folder name starts with the query,
- * then folder name contains it, then the full path contains it. Without a
+ * Folders matching a query, best first: the folder the query names exactly
+ * (a value or display name Discord sent back), then folder name starts with
+ * the query, folder name contains it, the full path contains it. Without a
  * query, top-level folders come first. Ties: shallower first, then natural order.
  */
 function rankFolders(folders, query) {
-    const q = foldForSearch(query || '').replace(/\\/g, '/').trim();
+    const raw = typeof query === 'string' ? query : '';
+    const q = foldForSearch(raw).replace(/\\/g, '/').trim();
+    const shortenedTail = q.startsWith('…') && q.length > 1 ? q.slice(1) : null;
     const ranked = [];
     for (const folder of folders) {
         let score;
-        if (!q) score = folder.depth === 1 ? 0 : 1;
+        if (raw === folder.key || raw === folder.relPath || (shortenedTail && folder.searchPath.endsWith(shortenedTail))) score = -1;
+        else if (!q) score = folder.depth === 1 ? 0 : 1;
         else if (folder.searchName.startsWith(q)) score = 0;
         else if (folder.searchName.includes(q)) score = 1;
         else if (folder.searchPath.includes(q)) score = 2;
         else continue;
         ranked.push({ folder, score });
     }
-    ranked.sort((a, b) => a.score - b.score || a.folder.depth - b.folder.depth || naturalCompare(a.folder.relPath, b.folder.relPath));
+    // folders are already in natural order and the sort is stable
+    ranked.sort((a, b) => a.score - b.score || a.folder.depth - b.folder.depth);
     return ranked.map(r => r.folder);
 }
 
@@ -158,15 +181,21 @@ function keepEnd(text, max) {
     return '…' + out;
 }
 
+/**
+ * The displayed name is the folder path itself (no decorations), so a pick
+ * still resolves when Discord sends the name instead of the value (edited
+ * picks, some clients) and typing "/" after a pick lists its subfolders.
+ * Paths over 100 characters show their end, prefixed with "…".
+ */
 function toChoice(folder) {
-    const suffix = ` (${folder.audioCount})`;
-    return { name: keepEnd(folder.relPath, MAX_CHOICE_LENGTH - suffix.length) + suffix, value: folder.key };
+    return { name: keepEnd(folder.relPath, MAX_CHOICE_LENGTH), value: folder.key };
 }
 
 /**
  * Maps a choice value or typed text to an indexed folder: exact key or path
  * first, then a case/accent-insensitive path match, then the shallowest folder
- * with that name.
+ * with that name, then a shortened display name ("…end of a long path") that
+ * matches exactly one folder.
  */
 function findFolder(folders, value) {
     if (typeof value !== 'string' || !value) return null;
@@ -178,7 +207,14 @@ function findFolder(folders, value) {
     const byPath = folders.find(f => f.searchPath === wanted);
     if (byPath) return byPath;
     const byName = folders.filter(f => f.searchName === wanted).sort((a, b) => a.depth - b.depth);
-    return byName[0] || null;
+    if (byName[0]) return byName[0];
+
+    if (wanted.startsWith('…') && wanted.length > 1) {
+        const tail = wanted.slice(1);
+        const matches = folders.filter(f => f.searchPath.endsWith(tail));
+        if (matches.length === 1) return matches[0];
+    }
+    return null;
 }
 
 class LocalMusicLibrary {
@@ -193,6 +229,8 @@ class LocalMusicLibrary {
         this.folders = null; // last successful index
         this.indexedAt = 0;
         this.scanning = null; // in-flight scan, shared by concurrent callers
+        this.lastSkipped = ''; // skipped folders of the previous scan (warn on change only)
+        this.lastCount = null; // folder count of the previous scan
     }
 
     /**
@@ -203,15 +241,35 @@ class LocalMusicLibrary {
         if (!this.scanning) {
             const started = Date.now();
             this.scanning = scanFolders(this.rootDir)
-                .then((folders) => {
+                .then(({ folders, skipped }) => {
                     this.folders = folders;
                     this.indexedAt = Date.now();
-                    logger.info(`[LOCAL MUSIC] Indexed ${folders.length} folders in ${Date.now() - started} ms`);
+                    logger.info(`[LOCAL MUSIC] Indexed ${folders.length} folders in ${this.rootDir} (${Date.now() - started} ms)`);
+                    this.reportProblems(folders, skipped);
                     return folders;
                 })
                 .finally(() => { this.scanning = null; });
         }
         return this.scanning;
+    }
+
+    /**
+     * Makes a misconfigured mount or missing permissions visible at the default
+     * log level — once per change, not on every periodic rescan.
+     */
+    reportProblems(folders, skipped) {
+        if (folders.length === 0 && this.lastCount !== 0) {
+            logger.warn(`[LOCAL MUSIC] No folders with audio files in ${this.rootDir} — is LOCAL_MUSIC_HOST_PATH set to the music library?`);
+        }
+        this.lastCount = folders.length;
+
+        const skippedKey = skipped.join('\n');
+        if (skipped.length && skippedKey !== this.lastSkipped) {
+            const identity = typeof process.getuid === 'function' ? ` as uid ${process.getuid()} / groups ${process.getgroups().join(',')}` : '';
+            const shown = skipped.slice(0, 5).join(', ') + (skipped.length > 5 ? ', …' : '');
+            logger.warn(`[LOCAL MUSIC] Skipped ${skipped.length} unreadable folder(s)${identity}: ${shown}`);
+        }
+        this.lastSkipped = skippedKey;
     }
 
     /**
@@ -246,13 +304,13 @@ class LocalMusicLibrary {
      * Maps an autocomplete value (or typed text) to an indexed folder. User
      * input only ever selects a folder the scan found — it never becomes a
      * path itself, so "../" and absolute paths cannot escape the library.
-     * Rescans once on a miss, so freshly added folders are found.
+     * A miss rescans (at most every 30 s), so freshly added folders are found.
      * @param {string} value - Choice value or typed folder name
      * @returns {Promise<object|null>} Folder entry or null
      */
     async resolve(value) {
         const folder = findFolder(await this.getFolders(), value);
-        if (folder) return folder;
+        if (folder || Date.now() - this.indexedAt < MISS_RESCAN_MIN_AGE_MS) return folder;
         return findFolder(await this.refresh(), value);
     }
 }
