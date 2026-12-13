@@ -3,7 +3,7 @@
 
 const path = require('path');
 const { MAX_SONGS_PER_QUEUE } = require('../config/constants');
-const { downloadSingleTo, getVideoInfo } = require('../download/ytdlp');
+const { downloadTrackTo, getTrackInfo, trackFileExtension } = require('../download/mediaSource');
 const { newDownloadPath } = require('../download/downloadPaths');
 const DownloadProgressManager = require('../download/ProgressManager');
 const { ensureNextTrackDownloadedAndPlay } = require('../queue/QueueManager');
@@ -46,11 +46,11 @@ async function handleSingleUrlPlay(context, url) {
 
     // --- Fresh download ---
     logger.info(`[DOWNLOAD START] ${url}`);
-    const filepath = newDownloadPath();
+    const filepath = newDownloadPath(trackFileExtension(url));
 
     let video;
     try {
-        video = await getVideoInfo(url);
+        video = await getTrackInfo(url);
     } catch (err) {
         logger.error(`[VIDEO INFO ERROR] ${err.message}`);
         return await safeFollowUp(interaction, `❌ Konnte Video-Info nicht abrufen: ${err.message}`);
@@ -85,7 +85,7 @@ async function handleSingleUrlPlay(context, url) {
         }, 5000);
     };
 
-    const dl = downloadSingleTo(filepath, url, progressCb);
+    const dl = downloadTrackTo(filepath, url, progressCb);
     track._dlPromise = dl;
     dl
         .then(async () => {

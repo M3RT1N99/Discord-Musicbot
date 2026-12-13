@@ -22,6 +22,8 @@ services:
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - LOG_DIR=${LOG_DIR:-/tmp} # Set to /tmp for maximum stability (no host I/O)
       - NODE_ENV=${NODE_ENV:-production}
+      # Optional: only needed for private Suno songs (public Suno links work without)
+      - SUNO_SESSION_COOKIE=${SUNO_SESSION_COOKIE:-}
 
     volumes:
       # Downloads directory - bind mount to host path from .env

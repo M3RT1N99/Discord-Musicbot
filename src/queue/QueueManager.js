@@ -7,7 +7,7 @@ const { MessageFlags } = require('discord.js');
 const { buildNowPlayingCard, downloadProgressEmbed } = require('../ui/messages');
 const path = require('path');
 const fs = require('fs');
-const { downloadSingleTo } = require('../download/ytdlp');
+const { downloadTrackTo, trackFileExtension } = require('../download/mediaSource');
 const { newDownloadPath } = require('../download/downloadPaths');
 const logger = require('../utils/logger');
 
@@ -202,7 +202,7 @@ async function _ensureNext(guildId, audioCache, depth) {
     }
 
     // Build filepath
-    const filepath = newDownloadPath();
+    const filepath = newDownloadPath(trackFileExtension(next.url));
 
     // Notify channel (no progress source here — the embed shows "wird geladen…")
     if (q.lastInteractionChannel) {
@@ -214,7 +214,7 @@ async function _ensureNext(guildId, audioCache, depth) {
 
     q.isDownloading = true;
     logger.info(`[DOWNLOAD] ${filepath} from ${next.url}`);
-    const dl = downloadSingleTo(filepath, next.url, null);
+    const dl = downloadTrackTo(filepath, next.url, null);
     next._dlPromise = dl;
     try {
         await dl;

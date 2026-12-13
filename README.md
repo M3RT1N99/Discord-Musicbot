@@ -4,7 +4,8 @@ A self-hosted Discord music bot powered by yt-dlp with slash commands and Docker
 
 ## Features
 
-- **Multi-Platform** — YouTube, SoundCloud, Bandcamp, Twitch, Vimeo and [all yt-dlp sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)
+- **Multi-Platform** — YouTube, SoundCloud, Bandcamp, Twitch, Vimeo, **Suno** (songs and playlists) and [all yt-dlp sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)
+- **Suno without login** — public Suno songs/playlists are fetched and decrypted directly; only private songs need a `SUNO_SESSION_COOKIE`
 - **Search & Select** — `/play <query>` shows 10 results, `/select <nr>` picks one
 - **Playlist Support** — YouTube playlists with background downloading and progress display
 - **Now Playing UI** — Interactive embed with ⏮️⏯️⏭️🔉🔊 buttons
@@ -57,7 +58,7 @@ yt-dlp is automatically updated on every container start and checked every 6 hou
 
 | Command | Description |
 |---------|-------------|
-| `/play <query/url>` | Play a song, playlist or start a search |
+| `/play <query/url>` | Play a song, playlist or start a search (YouTube, Suno, …) |
 | `/select <1-10>` | Pick a search result |
 | `/pause` | Pause playback |
 | `/resume` | Resume playback |
@@ -74,6 +75,14 @@ yt-dlp is automatically updated on every container start and checked every 6 hou
 | `/debug` | Show debug info |
 | `/clearcache` | Clear audio cache (Admin) |
 | `/refresh` | Re-register slash commands (Admin) |
+
+## Suno
+
+`/play https://suno.com/song/<id>` and `/play https://suno.com/playlist/<id>` work like any other link:
+
+- **No login needed** for public songs: the bot reads the public clip metadata, unwraps the AES key from Suno's rights endpoint (anonymous, short-lived `glt` token) and decrypts the streamed AES-CTR audio into `song_<timestamp>_<8hex>.m4a`.
+- **Private songs** need `SUNO_SESSION_COOKIE` (see `.env.example`).
+- Playback uses the same cache and the same ffmpeg pipeline as every other track (Opus in MP4).
 
 ## Architecture
 
@@ -99,6 +108,8 @@ src/
 │   └── queueOps.js          # Small queue helpers (limit count, volume, shuffle)
 ├── download/
 │   ├── ytdlp.js             # yt-dlp wrapper (+ bundled plugins via --plugin-dirs)
+│   ├── mediaSource.js       # Picks yt-dlp or the Suno downloader for a URL
+│   ├── suno.js              # Suno: public API, AES key unwrap, AES-CTR media
 │   ├── downloadPaths.js     # Download file naming contract
 │   ├── BackgroundDownloader.js
 │   ├── ProgressManager.js
@@ -146,6 +157,8 @@ test/                         # node:test suites (npm test), run fully offline
 | `DOWNLOAD_HOST_PATH` | `./downloads` | Host path for audio cache |
 | `LOCAL_MUSIC_HOST_PATH` | `./music` | Host path of your music library, mounted read-only for `/playlocalmusic` (every subfolder with audio files is selectable) |
 | `LOCAL_MUSIC_DIR` | `/music` | Container/local path of the music library read by `/playlocalmusic` |
+| `SUNO_SESSION_COOKIE` | — | Optional. `__session` cookie of suno.com, only needed for **private** Suno songs. Public songs/playlists work without it |
+| `SUNO_API_BASE` | `https://studio-api.prod.suno.com/api` | Optional. Suno API base URL |
 | `LOGS_HOST_PATH` | `./logs` | Host path for log files |
 
 ## License

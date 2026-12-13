@@ -4,7 +4,7 @@
 const { MAX_DOWNLOAD_QUEUE } = require('../config/constants');
 const { newDownloadPath } = require('./downloadPaths');
 const { playlistProgressEmbed } = require('../ui/messages');
-const { downloadSingleTo, getVideoInfo } = require('./ytdlp');
+const { downloadTrackTo, getTrackInfo, trackFileExtension } = require('./mediaSource');
 const DownloadProgressManager = require('./ProgressManager');
 const { truncateMessage } = require('../utils/formatting');
 const logger = require('../utils/logger');
@@ -69,14 +69,14 @@ class BackgroundDownloader {
 
 
             try {
-                const filepath = newDownloadPath();
+                const filepath = newDownloadPath(trackFileExtension(track.url));
 
                 // Download with progress. Contract with QueueManager lazy download:
                 // the running download is exposed as track._dlPromise; on success
                 // track.filepath is set BEFORE the promise settles, and _dlPromise
                 // is cleared in finally.
                 const progressManager = new DownloadProgressManager();
-                track._dlPromise = downloadSingleTo(filepath, track.url, (data) => {
+                track._dlPromise = downloadTrackTo(filepath, track.url, (data) => {
                     // Parse progress using unified manager
                     const parsed = progressManager.parseProgress(data);
                     if (parsed && progressManager.shouldUpdate(parsed.percent)) {
@@ -92,7 +92,7 @@ class BackgroundDownloader {
                 // Get info for cache if title missing
                 if (!track.duration || track.title === "Unbekannt") {
                     try {
-                        const info = await getVideoInfo(track.url);
+                        const info = await getTrackInfo(track.url);
                         track.title = info.title;
                         track.duration = info.duration;
                     } catch { }

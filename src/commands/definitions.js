@@ -7,7 +7,7 @@ const commandBuilders = [
     new SlashCommandBuilder()
         .setName("play")
         .setDescription("Spielt einen Song, Link oder Suchbegriff")
-        .addStringOption(opt => opt.setName("query").setDescription("YouTube-Link oder Suchbegriff").setRequired(true)),
+        .addStringOption(opt => opt.setName("query").setDescription("Link (YouTube, Suno, …) oder Suchbegriff").setRequired(true)),
 
     new SlashCommandBuilder()
         .setName("select")

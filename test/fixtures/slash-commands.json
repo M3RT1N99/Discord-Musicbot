@@ -4,7 +4,7 @@
       {
         "type": 3,
         "name": "query",
-        "description": "YouTube-Link oder Suchbegriff",
+        "description": "Link (YouTube, Suno, …) oder Suchbegriff",
         "required": true
       }
     ],

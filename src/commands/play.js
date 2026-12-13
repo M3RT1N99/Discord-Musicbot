@@ -3,6 +3,7 @@
 
 const { MAX_QUERY_LENGTH } = require('../config/constants');
 const { searchYouTubeVideos } = require('../download/ytdlp');
+const { isSunoPlaylistUrl, canonicalSunoUrl } = require('../download/mediaSource');
 const { isValidMediaUrl, validateSearchQuery, sanitizeString, isInteractionValid, safeFollowUp } = require('../utils/validation');
 const { isUrl, isYouTubePlaylistUrl, cleanYouTubeUrl, isRealPlaylist, hasVideoAndPlaylist } = require('../utils/urlCleaner');
 const { truncateMessage } = require('../utils/formatting');
@@ -104,7 +105,7 @@ async function handlePlayCommand(context) {
     }
 
     // --- Playlist ---
-    if (isYouTubePlaylistUrl(sanitizedQuery) && isRealPlaylist(sanitizedQuery)) {
+    if (isSunoPlaylistUrl(sanitizedQuery) || (isYouTubePlaylistUrl(sanitizedQuery) && isRealPlaylist(sanitizedQuery))) {
         let queue;
         try {
             queue = await ensureQueueAndJoin(context);
@@ -156,7 +157,7 @@ async function handlePlayCommand(context) {
     let cleanUrl = cleanYouTubeUrl(sanitizedQuery);
     if (!cleanUrl) {
         if (isValidMediaUrl(sanitizedQuery)) {
-            cleanUrl = sanitizedQuery;
+            cleanUrl = canonicalSunoUrl(sanitizedQuery) || sanitizedQuery;
         } else {
             return await safeFollowUp(interaction, '❌ Ungültige URL.');
         }

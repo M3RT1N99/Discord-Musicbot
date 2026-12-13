@@ -3,7 +3,7 @@
 // the rest is queued for background download
 
 const { MAX_SONGS_PER_QUEUE } = require('../config/constants');
-const { getPlaylistEntries } = require('../download/ytdlp');
+const { getPlaylistEntries } = require('../download/mediaSource');
 const { ensureNextTrackDownloadedAndPlay } = require('../queue/QueueManager');
 const { remoteSongCount } = require('../queue/queueOps');
 const { safeFollowUp } = require('../utils/validation');

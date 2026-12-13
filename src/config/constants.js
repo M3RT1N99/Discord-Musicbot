@@ -9,6 +9,10 @@ const YTDLP_BIN = process.env.YTDLP_PATH || "/opt/venv/bin/yt-dlp";
 // Bundled yt-dlp plugins (e.g. the fixed Audiomack extractor), see ytdlp-plugins/
 const YTDLP_PLUGIN_DIR = path.resolve(process.env.YTDLP_PLUGIN_DIR || path.join(__dirname, "..", "..", "ytdlp-plugins"));
 const DOWNLOAD_DIR = process.env.DOWNLOAD_DIR || "/tmp/musicbot_downloads";
+// Suno support: public songs work without a login. SUNO_SESSION_COOKIE is only
+// needed for private/non-public songs (the __session cookie value, optional).
+const SUNO_API_BASE = process.env.SUNO_API_BASE || "https://studio-api.prod.suno.com/api";
+const SUNO_SESSION_COOKIE = process.env.SUNO_SESSION_COOKIE || "";
 // Local music library for /playlocalmusic (every subfolder is selectable)
 const LOCAL_MUSIC_DIR = process.env.LOCAL_MUSIC_DIR || "/music";
 const MAX_CACHE = parseInt(process.env.MAX_CACHE || "200", 10);
@@ -81,6 +85,8 @@ module.exports = {
     MAX_CACHE,
     DOWNLOAD_TIMEOUT_MS,
     SEARCH_TIMEOUT_MS,
+    SUNO_API_BASE,
+    SUNO_SESSION_COOKIE,
 
     // Bot Config
     JOIN_RETRIES,
