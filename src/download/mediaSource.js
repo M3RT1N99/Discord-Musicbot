@@ -52,5 +52,7 @@ module.exports = {
     getPlaylistEntries,
     trackFileExtension,
     isSunoPlaylistUrl: suno.isSunoPlaylistUrl,
+    isSunoShortUrl: suno.isSunoShortUrl,
+    resolveSunoUrl: suno.resolveSunoUrl,
     canonicalSunoUrl: suno.canonicalSunoUrl
 };

@@ -81,6 +81,7 @@ yt-dlp is automatically updated on every container start and checked every 6 hou
 `/play https://suno.com/song/<id>` and `/play https://suno.com/playlist/<id>` work like any other link:
 
 - **No login needed** for public songs: the bot reads the public clip metadata, unwraps the AES key from Suno's rights endpoint (anonymous, short-lived `glt` token) and decrypts the streamed AES-CTR audio into `song_<timestamp>_<8hex>.m4a`.
+- **Short share links** (`https://suno.com/s/<code>`) are resolved to the song or playlist they point to.
 - **Private songs** need `SUNO_SESSION_COOKIE` (see `.env.example`).
 - Playback uses the same cache and the same ffmpeg pipeline as every other track (Opus in MP4).
 

@@ -22,6 +22,8 @@ const logger = require('../utils/logger');
 
 const SUNO_HOSTS = new Set(['suno.com', 'www.suno.com', 'suno.ai', 'www.suno.ai']);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Share codes of short links (https://suno.com/s/<code>), case-sensitive.
+const SHARE_CODE_PATTERN = /^[A-Za-z0-9_-]{4,64}$/;
 const MAX_PLAYLIST_ENTRIES = 100;
 const METADATA_TIMEOUT_MS = 20000;
 const DOWNLOAD_ATTEMPTS = 2;
@@ -40,9 +42,9 @@ class SunoApiError extends Error {
 }
 
 /**
- * Parses a Suno song/playlist URL.
+ * Parses a Suno song/playlist/shortlink URL.
  * @param {string} rawUrl - URL to inspect
- * @returns {{type: 'song'|'playlist', id: string}|null} Parsed link or null
+ * @returns {{type: 'song'|'playlist'|'short', id: string}|null} Parsed link or null
  */
 function parseSunoUrl(rawUrl) {
     if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
@@ -56,22 +58,39 @@ function parseSunoUrl(rawUrl) {
     if (!['http:', 'https:'].includes(url.protocol)) return null;
     if (!SUNO_HOSTS.has(url.hostname.toLowerCase())) return null;
 
-    const match = url.pathname.match(/^\/(song|playlist)\/([^/]+)\/?$/i);
+    const match = url.pathname.match(/^\/(song|playlist|s)\/([^/]+)\/?$/i);
     if (!match) return null;
 
-    const id = match[2].toLowerCase();
+    const type = match[1].toLowerCase();
+    const rawId = match[2];
+
+    // Short links keep their case - the share code is case-sensitive.
+    if (type === 's') {
+        return SHARE_CODE_PATTERN.test(rawId) ? { type: 'short', id: rawId } : null;
+    }
+
+    const id = rawId.toLowerCase();
     if (!UUID_PATTERN.test(id)) return null;
 
-    return { type: match[1].toLowerCase(), id };
+    return { type, id };
 }
 
 /**
- * Checks whether a URL is a Suno song or playlist link.
+ * Checks whether a URL is a Suno song, playlist or short link.
  * @param {string} url - URL to check
  * @returns {boolean} True for supported Suno links
  */
 function isSunoUrl(url) {
     return parseSunoUrl(url) !== null;
+}
+
+/**
+ * Checks whether a URL is a Suno short link (suno.com/s/<code>).
+ * @param {string} url - URL to check
+ * @returns {boolean} True for Suno short links
+ */
+function isSunoShortUrl(url) {
+    return parseSunoUrl(url)?.type === 'short';
 }
 
 /**
@@ -85,12 +104,71 @@ function isSunoPlaylistUrl(url) {
 
 /**
  * Returns the canonical Suno URL (stable cache key, strips tracking params).
+ * Short links have no canonical form until they are resolved.
  * @param {string} url - Suno URL
  * @returns {string|null} Canonical URL or null
  */
 function canonicalSunoUrl(url) {
     const parsed = parseSunoUrl(url);
-    return parsed ? `https://suno.com/${parsed.type}/${parsed.id}` : null;
+    if (!parsed || parsed.type === 'short') return null;
+    return `https://suno.com/${parsed.type}/${parsed.id}`;
+}
+
+/**
+ * Resolves a Suno link to the song/playlist it points to.
+ * Short links (suno.com/s/<code>) answer with a redirect to /song|/playlist.
+ * @param {string} url - Suno link
+ * @param {object} options - { fetchImpl, timeoutMs }
+ * @returns {Promise<{type: 'song'|'playlist', id: string}>} Resolved link
+ */
+async function resolveSunoLink(url, options = {}) {
+    const parsed = parseSunoUrl(url);
+    if (!parsed) throw new Error('Kein gültiger Suno-Link.');
+    if (parsed.type !== 'short') return parsed;
+
+    const fetchImpl = options.fetchImpl || globalThis.fetch;
+    if (typeof fetchImpl !== 'function') throw new Error('Kein HTTP-Client verfügbar (Node 18+ erforderlich).');
+
+    const request = {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' }
+    };
+    if (typeof AbortSignal?.timeout === 'function') request.signal = AbortSignal.timeout(options.timeoutMs || METADATA_TIMEOUT_MS);
+
+    let response;
+    try {
+        response = await fetchImpl(`https://suno.com/s/${encodeURIComponent(parsed.id)}`, request);
+    } catch (error) {
+        throw new Error(`Suno-Shortlink konnte nicht aufgelöst werden: ${error.message}`);
+    }
+
+    // Some clients follow the redirect despite redirect: "manual".
+    const location = response.headers?.get?.('location') || response.url || '';
+    try { response.body?.cancel?.(); } catch { /* body already unused */ }
+
+    let resolved = null;
+    if (location) {
+        try {
+            resolved = parseSunoUrl(new URL(location, 'https://suno.com').toString());
+        } catch { /* malformed Location header */ }
+    }
+    if (!resolved || resolved.type === 'short') {
+        throw new Error('Suno-Shortlink konnte nicht aufgelöst werden.');
+    }
+
+    return resolved;
+}
+
+/**
+ * Resolves a Suno link to its canonical /song or /playlist URL.
+ * @param {string} url - Suno link
+ * @param {object} options - Request options
+ * @returns {Promise<string>} Canonical URL
+ */
+async function resolveSunoUrl(url, options = {}) {
+    const resolved = await resolveSunoLink(url, options);
+    return canonicalSunoUrl(`https://suno.com/${resolved.type}/${resolved.id}`);
 }
 
 /**
@@ -249,15 +327,15 @@ function clipTitle(clip) {
  * @returns {Promise<{title: string, duration: string, url: string}>} Track info
  */
 async function getSunoTrackInfo(url, options = {}) {
-    const parsed = parseSunoUrl(url);
-    if (!parsed || parsed.type !== 'song') throw new Error('Kein gültiger Suno-Song-Link.');
+    const parsed = await resolveSunoLink(url, options);
+    if (parsed.type !== 'song') throw new Error('Das ist eine Suno-Playlist, kein einzelner Song.');
 
     const clip = await fetchClip(parsed.id, options);
     const duration = clipDuration(clip);
     return {
         title: clipTitle(clip) || `Suno ${parsed.id.slice(0, 8)}`,
         duration: duration ? formatDuration(duration) : 'unbekannt',
-        url: canonicalSunoUrl(url)
+        url: canonicalSunoUrl(`https://suno.com/song/${parsed.id}`)
     };
 }
 
@@ -375,8 +453,7 @@ function emitProgress(progressCb, { percent, bytes, total, startedAt }) {
  * @returns {Promise<{filepath: string, stderr: string, mime: string}>} Result
  */
 async function downloadSunoTo(filepath, url, progressCb, options = {}) {
-    const parsed = parseSunoUrl(url);
-    if (!parsed) throw new Error('Kein gültiger Suno-Link.');
+    const parsed = await resolveSunoLink(url, options);
     if (parsed.type !== 'song') throw new Error('Das ist eine Suno-Playlist, kein einzelner Song.');
 
     let lastError = null;
@@ -475,8 +552,8 @@ async function downloadSunoAttempt(filepath, clipId, progressCb, options = {}) {
  * @returns {Promise<{playlistTitle: string, entries: Array<object>}>} Playlist
  */
 async function getSunoPlaylistEntries(url, options = {}) {
-    const parsed = parseSunoUrl(url);
-    if (!parsed || parsed.type !== 'playlist') throw new Error('Kein gültiger Suno-Playlist-Link.');
+    const parsed = await resolveSunoLink(url, options);
+    if (parsed.type !== 'playlist') throw new Error('Kein gültiger Suno-Playlist-Link.');
 
     const entries = [];
     const seen = new Set();
@@ -521,8 +598,11 @@ async function getSunoPlaylistEntries(url, options = {}) {
 module.exports = {
     isSunoUrl,
     isSunoPlaylistUrl,
+    isSunoShortUrl,
     parseSunoUrl,
     canonicalSunoUrl,
+    resolveSunoLink,
+    resolveSunoUrl,
     getSessionToken,
     getSunoTrackInfo,
     getSunoPlaylistEntries,

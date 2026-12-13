@@ -3,10 +3,11 @@
 
 const { MAX_QUERY_LENGTH } = require('../config/constants');
 const { searchYouTubeVideos } = require('../download/ytdlp');
-const { isSunoPlaylistUrl, canonicalSunoUrl } = require('../download/mediaSource');
+const { isSunoPlaylistUrl, isSunoShortUrl, resolveSunoUrl, canonicalSunoUrl } = require('../download/mediaSource');
 const { isValidMediaUrl, validateSearchQuery, sanitizeString, isInteractionValid, safeFollowUp } = require('../utils/validation');
 const { isUrl, isYouTubePlaylistUrl, cleanYouTubeUrl, isRealPlaylist, hasVideoAndPlaylist } = require('../utils/urlCleaner');
 const { truncateMessage } = require('../utils/formatting');
+const logger = require('../utils/logger');
 const { createPendingChoice, deletePendingChoice } = require('./pendingChoices');
 const { enqueuePlaylist } = require('./playlistIntake');
 const { ensureQueueAndJoin } = require('./queueSession');
@@ -77,13 +78,25 @@ async function handlePlayCommand(context) {
 
     await safeFollowUp(interaction, `🔎 Verarbeite: ${truncateMessage(sanitizedQuery, 100)}`);
 
+    // Suno share links (suno.com/s/<code>) redirect to /song or /playlist.
+    // Resolve them once so the branches below see the real target.
+    let query = sanitizedQuery;
+    if (isSunoShortUrl(query)) {
+        try {
+            query = await resolveSunoUrl(query);
+        } catch (err) {
+            logger.warn(`[SUNO SHORTLINK] ${err.message}`);
+            return await safeFollowUp(interaction, `❌ Suno-Link konnte nicht aufgelöst werden: ${err.message}`);
+        }
+    }
+
     // --- URL with both video + playlist? Ask user ---
-    if (isUrl(sanitizedQuery) && hasVideoAndPlaylist(sanitizedQuery)) {
-        const listParam = new URL(sanitizedQuery).searchParams.get('list');
+    if (isUrl(query) && hasVideoAndPlaylist(query)) {
+        const listParam = new URL(query).searchParams.get('list');
         const isAutoMix = listParam && listParam.startsWith('RD');
         const playlistLabel = isAutoMix ? '📻 Auto-Mix abspielen' : '📋 Ganze Playlist';
 
-        const choiceKey = createPendingChoice(sanitizedQuery, interaction.user.id);
+        const choiceKey = createPendingChoice(query, interaction.user.id);
 
         const promptMsg = await safeFollowUp(interaction, {
             content: '🤔 Diese URL enthält ein Lied **und** eine Playlist. Was möchtest du abspielen?',
@@ -97,7 +110,7 @@ async function handlePlayCommand(context) {
 
             try {
                 await promptMsg?.edit({ content: '⏱️ Keine Auswahl getroffen — spiele nur das Lied.', components: [ui.songOrPlaylistExpiredRow(playlistLabel)] }).catch(() => { });
-                await joinAndPlaySingle(context, cleanYouTubeUrl(sanitizedQuery) || sanitizedQuery);
+                await joinAndPlaySingle(context, cleanYouTubeUrl(query) || query);
             } catch { }
         }, 15000);
 
@@ -105,7 +118,7 @@ async function handlePlayCommand(context) {
     }
 
     // --- Playlist ---
-    if (isSunoPlaylistUrl(sanitizedQuery) || (isYouTubePlaylistUrl(sanitizedQuery) && isRealPlaylist(sanitizedQuery))) {
+    if (isSunoPlaylistUrl(query) || (isYouTubePlaylistUrl(query) && isRealPlaylist(query))) {
         let queue;
         try {
             queue = await ensureQueueAndJoin(context);
@@ -113,7 +126,7 @@ async function handlePlayCommand(context) {
             return await safeFollowUp(interaction, `❌ ${e.message}`);
         }
 
-        await enqueuePlaylist(context, queue, sanitizedQuery, {
+        await enqueuePlaylist(context, queue, query, {
             makeTrack: playlistEntryTrack,
             limitLogSuffix: ', skipping remaining playlist entries'
         });
@@ -121,8 +134,8 @@ async function handlePlayCommand(context) {
     }
 
     // --- Search ---
-    if (!isUrl(sanitizedQuery)) {
-        if (!validateSearchQuery(sanitizedQuery)) {
+    if (!isUrl(query)) {
+        if (!validateSearchQuery(query)) {
             return await safeFollowUp(interaction, '❌ Ungültige Suchanfrage. Verwende nur alphanumerische Zeichen und Leerzeichen.');
         }
 
@@ -130,7 +143,7 @@ async function handlePlayCommand(context) {
         let searchResults;
         const searchStart = Date.now();
         try {
-            searchResults = await searchYouTubeVideos(sanitizedQuery, 10);
+            searchResults = await searchYouTubeVideos(query, 10);
         } catch (e) {
             const errorMsg = e.message.includes('timeout')
                 ? '❌ Suche dauerte zu lange. Versuche einen spezifischeren Suchbegriff.'
@@ -154,10 +167,10 @@ async function handlePlayCommand(context) {
     }
 
     // --- Direct URL ---
-    let cleanUrl = cleanYouTubeUrl(sanitizedQuery);
+    let cleanUrl = cleanYouTubeUrl(query);
     if (!cleanUrl) {
-        if (isValidMediaUrl(sanitizedQuery)) {
-            cleanUrl = canonicalSunoUrl(sanitizedQuery) || sanitizedQuery;
+        if (isValidMediaUrl(query)) {
+            cleanUrl = canonicalSunoUrl(query) || query;
         } else {
             return await safeFollowUp(interaction, '❌ Ungültige URL.');
         }
